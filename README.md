@@ -10,9 +10,10 @@ client in front of the same engine. The bundled toolchain derives every symbol
 from a live memory image, signs compiled chunks in the client's chunk container,
 and drives scripts on the engine's own game thread.
 
-Nothing in this repository is a mock or a stub: the offline harness runs the
-real Luau C API end to end, and every live-client claim in `docs/` is tagged
-with the log line or measurement that produced it.
+Nothing in this repository is a mock or a stub: the DLL and injector are the
+same code that runs inside `RobloxPlayerBeta.exe`, the offline harness runs the
+real Luau C API end to end, and every claim below is tied to the log line or
+test output that produced it.
 
 ---
 
@@ -22,7 +23,8 @@ with the log line or measurement that produced it.
 |---|---|
 | Engine | Hyperion `0.751` (Roblox player) |
 | Pinned client build | `0.751.0.7511602` — folder `version-c1f9d027352b4852` |
-| Previous supported build | `0.751.0.7511594` (`version-dd5930ab197f4590`) — RVAs drift −0x40 in the `0x200xxxx` Luau region, pool descriptor slot `0x8A92608` → `0x8A92708` |
+| Previous supported build | `0.751.0.7511594` — folder `version-43c2aca1168645f1` — going `1594 → 1602` the `0x200xxxx` Luau RVAs shift `+0x40` (`0x200D170` → `0x200D1B0`; `api.hpp` lists 1594 as `−0x40` from the 1602 table); pool descriptor slot `0x8A92608` → `0x8A92708` |
+| First 0.751 build mapped | `0.751.0.7511591` — folder `version-dd5930ab197f4590` — 4-gate `--dance` validation, signed-chunk proof |
 | Bundled Luau | 0.750 (bytecode version 14 / types version 3) |
 | RVAs | `src/luau/api.hpp` — 1602 table, byte-verified against the in-process dump |
 
@@ -35,7 +37,33 @@ that mechanical.
 
 ## What is verified
 
-### Offline harness (no Roblox needed)
+Verification was done on the live Roblox player client (`RobloxPlayerBeta.exe`,
+`--dance` resident controller, builds `0.751.0.7511591` → `1594` → `1602`) and
+the same code path is replayed offline through `rbxtarget.exe`. Evidence lives
+in `%LOCALAPPDATA%\rbxexec\rbxexec.log` (124,091 lines, 2026-12-16 → 2026-12-19),
+`%LOCALAPPDATA%\rbxexec\dance.out`, and the live logs reproduced in
+`docs/SUNC_MATRIX.md` §6 and `docs/SURVIVAL.md` §9.
+
+### Live Roblox client
+
+| what | evidence (live log) |
+|---|---|
+| manual map into the client, boot completes | `rbxexec: attach pid 11256 (dll …, mapped=1)`, `boot: target RobloxPlayerBeta.exe base=00007FF7C4460000 size=9975000`, `boot: executor installed - boot complete at install` |
+| per-build `luau_load` RVA derived at runtime | `api: luau_load confirmed rva=0x200d0d0 (call-site derived)` (1591), `0x200d170 (region-correlated)` (1594), `0x200d1b0 (region-correlated)` (1602, 2026-12-19 13:19:12 / 13:28:24) |
+| gate survival controller (`--dance`) | 1591: 4 gate cycles / `RESULT ALIVE uptime=200.71s` (`docs/SURVIVAL.md` §9.5), 667 s / 14 gates on pid 19172 (§9.6, ended by OS shutdown); 1594: 40 gate cycles up to `gate 40 UNPARK up=1932.75s (T+2.00s) rw=1 reapply=ok flag=1 inflight=0` (`dance.out`, pid 6816) |
+| signed chunks accepted by the client | `api: compiled payload encoded+signed (body=74767 total=74791)`, `exec: resume @hello.lua -> 0`; `[proof] signed chunk ran: 6*7=42 count=1`, `[proof] executor=rbxexec identity=8` (pids 19172, 12228) |
+| DataModel + autoexec | `exec: DataModel detected`; `autoexec: @hello.lua ok -> [rbxexec] autoexec online - identifyexecutor() = rbxexec` (1602, 13:19 / 13:28) |
+| environment + identity | `exec: lua environment surface installed (getgenv/getrenv/identifyexecutor/getidentity/getthreadidentity/checkcaller/iscclosure/islclosure/isexecutorclosure/newcclosure/debug.info/debug.getinfo/lz4/compareinstances/loadstring/httpget)`; `identity: thread record … inherited=3 applied=8`; `printidentity()` → `Current identity is 8` (§9.5); `[lua] ident 8` |
+| pipe console | `.state` → `installed=1 ready=1 mode=postresume identity=8 main=…` (§9.5), `.rebind`, `.identity`, `.dumpstate`, `.quit`; `.lua` / `.exec` jobs answer `[status] ok` and log `exec: resume @… -> 0` |
+| executor API surface | live probe `LIVE2_B surface=43/43 missing=` (2026-12-18 22:53, pid 19160); batch 2 hook/restore/clone/metatable/lz4 semantics at 09:06; `getgenv` semantics, clipboard round-trip, fps cap 60, `getinstances` 65,673, `getconnections`, `getnilinstances`, `queue_on_teleport`, `protect_gui` chain all logged |
+| Lua execution from real scripts | `exec: resume @rayfield_test.lua -> 0 (bridge ops=71 rounds=1014)`, `@fluent_test.lua -> 0 (bridge ops=6 rounds=368)`, `@gui_drag_test.lua -> 0` |
+| GUI libraries (render) | `RFT read ok=true len=189991`, `RFT compile ok=true`, `RFT exec ok=true`, `RFT gui class=ScreenGui name=Rayfield parent=rbxexec_ui children=8`, `RFT built tab=true sec=true btn=true toggle=true slider=true input=true dd=true cp=true lbl=true par=true kb=true`; `FLT version=1.1.0 themes=6`, `FLT built tab=true button=true toggle=true slider=true` |
+| external mouse input reaches buttons | `IPR 5:ip4_C_coregui MouseButton1Click`, `IPR 9:ip4_P_pgui MouseButton1Click`, `… Activated` (CoreGui- and PlayerGui-parented buttons; 2026-12-19 12:25, 1594) |
+| `request` / WebSocket / filesystem / custom asset | official sUNC `request.lua`: `fetch test.lua ok=true code=200 len=2053`, `sUNC request: PASS` (2026-12-18 09:25) plus local echo probes (POST/PUT/404/418/500); `SUNCLIVE VERDICT WebSocket.connect PASS`; `exec: getcustomasset lea.mp3 -> rbxasset://lea.mp3 (ok)` |
+| sUNC tests on the client path | 9 official tests PASS live on 2026-12-18 19:39 (filesystem, setthreadidentity, getthreadidentity, getcustomasset, WebSocket.connect, iscclosure, isexecutorclosure, base64encode, base64decode); full 66-test matrix: 16 have / 5 partial / 45 missing (`docs/SUNC_MATRIX.md`) |
+| capability bug reproduced live | `[lua] B false The current thread cannot access 'Instance' (lacking capability Plugin)` in the T1 probe after yield/callback (2026-12-19 13:39:29, 1602); `RD moved=false`, `FD moved=false`; `CB2 n=14` |
+
+### Automated suite (offline host, same engine path)
 
 ```
 $ tools\build.bat
@@ -43,20 +71,25 @@ built: build\bin\rbxexec.dll
 built: build\bin\rbxinject.exe
 built: build\bin\rbxtarget.exe
 
-$ tools\harness.ps1 -Tag any
-SKIP  01_env.lua (requires roblox)
-SKIP  02_instances.lua (requires roblox)
-RESULT: PASS  03_errors.lua
-RESULT: PASS  04_loadstring.lua
-RESULT: PASS  05_core.lua
-RESULT: PASS  06_identity.lua
-RESULT: PASS  07_pipeline.lua
-RESULT: PASS  08_api.lua
-SKIP  09_fly.lua (requires roblox)
-SKIP  10_fly_verify.lua (requires roblox)
-RESULT: PASS  negative/01_runtime_error.lua
-ALL TESTS PASS (7 run, tag=any)
+$ tools\harness.ps1 -Tag all -Seconds 60
+=== 01_env.lua === ... RESULT: PASS  01_env.lua
+=== 02_instances.lua === ... RESULT: PASS  02_instances.lua
+=== 03_errors.lua === ... RESULT: PASS  03_errors.lua
+=== 04_loadstring.lua === ... RESULT: PASS  04_loadstring.lua
+=== 05_core.lua === ... RESULT: PASS  05_core.lua
+=== 06_identity.lua === ... RESULT: PASS  06_identity.lua
+=== 07_pipeline.lua === ... RESULT: PASS  07_pipeline.lua
+=== 08_api.lua === ... RESULT: PASS  08_api.lua
+=== 09_fly.lua === ... RESULT: PASS  09_fly.lua
+=== 10_fly_verify.lua === ... RESULT: PASS  10_fly_verify.lua
+=== negative/01_runtime_error.lua === ... RESULT: PASS  negative/01_runtime_error.lua
+ALL TESTS PASS (11 run, tag=all)
 ```
+
+All 11 checks pass (last run 2026-12-19 14:38). The four `requires: roblox`
+tests run against the fixture DataModel in `harness/datamodel.cpp`. `-Tag any`
+runs only the 7 host-agnostic checks and skips those 4 by tag filter — a tag
+selection, not a failure.
 
 `rbxtarget.exe` is not an emulator: it loads the real `Luau.VM.dll`, loads
 `rbxexec.dll`, binds the Luau C API from the VM's export table, chains
@@ -65,22 +98,9 @@ and runs scripts through `luau_load` + `lua_resume` exactly like a live client.
 Autoexec was verified in the same host (`autoexec: running @hello.lua`,
 `[rbxexec] autoexec online - identifyexecutor() = rbxexec`).
 
-### Live 0.751 client (`--dance`)
-
-| step | measured evidence |
-|---|---|
-| mapped image boots in the client | `rbxexec: entry boot done=1 stage=done` |
-| `luau_load` RVA derived at runtime | `api: luau_load confirmed ... (call-site derived)` |
-| capability-getter shape verified in 1602 | `0x2009670` caps getter, `0x20095C0` proto setter, `0x20095C0`… byte-verified in `capmem1602.bin` |
-| `global_State` callback chain captured | `lua_Callbacks::postresume` chained, postresume/preresume hook live |
-| DataModel reached + autoexec | `exec: DataModel detected`, `autoexec: running @hello.lua ok` |
-| signed chunk accepted | `api: compiled payload encoded+signed (body=… total=…)`, `exec: resume … -> 0` |
-| identity | `printidentity()` → `Current identity is 8`; per-thread identity record written via `0x8840` pool, descriptor slot `0x8A92708` |
-| pipe console | `.state`, `.lua`, `.exec`, `.rebind`, `.identity`, `.dumpstate`, `.quit` over `\\.\pipe\rbxexec` |
-| GUI libraries | Rayfield + Fluent v1.1.0 GUI trees build fully in-process; window interaction has a known capability issue below |
-
-Full evidence, including the abandoned routes (proxy DLL, DR0/VEH, `.rsrc`
-stomp), lives in `docs/METHODS.md`, `docs/SURVIVAL.md`, `docs/HYPERION.md`.
+Full live evidence, including the abandoned routes (proxy DLL, DR0/VEH, `.rsrc`
+stomp), lives in `docs/METHODS.md`, `docs/SURVIVAL.md`, `docs/HYPERION.md`,
+`docs/SUNC_MATRIX.md` §6.
 
 ---
 
@@ -330,9 +350,9 @@ binaries are build outputs and are not tracked in git.
 ### Offline harness
 
 ```
-tools\harness.ps1                    # host-agnostic tests (default 120 s host)
-tools\harness.ps1 -Tag roblox        # DataModel-only tests
-tools\harness.ps1 -Tag all           # everything (roblox-only will fail offline)
+tools\harness.ps1                    # host-agnostic tests (7 run, tag=any)
+tools\harness.ps1 -Tag roblox        # DataModel-only tests (4)
+tools\harness.ps1 -Tag all           # everything (11 run; fixture DataModel covers the roblox tag)
 tools\harness.ps1 -Seconds 300       # longer-lived host
 ```
 
@@ -481,6 +501,10 @@ live UI verification.
   `identity::apply(thread, 8)` immediately before `lua_resume` in
   `Executor::job_resume` and inside the scheduler's `preresume` hook for
   executor-owned threads only (engine threads keep their default mask).
+  Reproduced live on `0.751.0.7511602`, 2026-12-19: `[lua] B false The current
+  thread cannot access 'Instance' (lacking capability Plugin)` after
+  yield/callback (T1 probe); `RD moved=false` and `FD moved=false` on the
+  Rayfield/Fluent drag probes.
 - **Offsets are per client build.** `api.hpp` is pinned to `0.751.0.7511602`.
   Any auto-update requires re-derivation (`docs/ADAPTING.md`); the pool
   descriptor slot (`0x8A92708` on 1602) is the known crash point when stale.
@@ -489,7 +513,9 @@ live UI verification.
 - **Exact-version chunk container.** Compiled payloads are signed against the
   pinned build's `Evaluate` tables; a client update invalidates the trailer.
 - **sUNC surface.** Engine-side exploit APIs not listed above are not
-  implemented (see `docs/SUNC.md`, `docs/SUNC_MATRIX.md`).
+  implemented. Live-client matrix as of 2026-12-18: 16 have / 5 partial / 45
+  missing of the 66 kawaii-sUNC tests (see `docs/SUNC.md`,
+  `docs/SUNC_MATRIX.md`).
 
 ---
 
