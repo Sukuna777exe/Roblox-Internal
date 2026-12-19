@@ -1,0 +1,25 @@
+* text=auto
+
+# source / docs: normalize to LF in the repository
+*.c text
+*.cpp text
+*.h text
+*.hpp text
+*.lua text
+*.ts text
+*.html text
+*.css text
+*.json text
+*.md text
+*.ps1 text
+*.bat text
+*.ini text
+*.txt text
+
+# binaries
+*.png binary
+*.ico binary
+*.woff2 binary
+*.bin binary
+*.dll binary
+*.exe binary
